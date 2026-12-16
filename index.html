@@ -398,33 +398,43 @@
     }
 
     async function initCloudIfVercel() {
-      if (!IS_VERCEL || typeof supabase === "undefined") return;
+      if (!IS_VERCEL) return;
+      if (typeof supabase === "undefined") {
+        showToast("Cloud SDK failed to load");
+        return;
+      }
       try {
         const res = await fetch("/api/config");
         const cfg = await res.json();
-        if (cfg.supabaseUrl && cfg.supabaseAnonKey) {
-          state.supabaseClient = supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
-          const { data, error } = await state.supabaseClient
-            .from("waste_logs")
-            .select("*")
-            .order("created_at", { ascending: false })
-            .limit(250);
-          if (!error && Array.isArray(data)) {
-            state.logs = data;
-            renderAll();
-          }
-          state.supabaseClient
-            .channel("waste_logs_rt")
-            .on("postgres_changes", { event: "INSERT", schema: "public", table: "waste_logs" }, (payload) => {
-              if (payload.new && !state.logs.some(x => x.id === payload.new.id)) {
-                state.logs.unshift(payload.new);
-                renderAll();
-              }
-            })
-            .subscribe();
+        if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) {
+          showToast("Missing SUPABASE_URL or SUPABASE_ANON_KEY in Vercel");
+          return;
         }
+        state.supabaseClient = supabase.createClient(cfg.supabaseUrl.trim(), cfg.supabaseAnonKey.trim());
+        const { data, error } = await state.supabaseClient
+          .from("waste_logs")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(250);
+        if (error) {
+          showToast("DB Read Error: " + error.message);
+          return;
+        }
+        if (Array.isArray(data)) {
+          state.logs = data;
+          renderAll();
+        }
+        state.supabaseClient
+          .channel("waste_logs_rt")
+          .on("postgres_changes", { event: "INSERT", schema: "public", table: "waste_logs" }, (payload) => {
+            if (payload.new && !state.logs.some(x => x.id === payload.new.id)) {
+              state.logs.unshift(payload.new);
+              renderAll();
+            }
+          })
+          .subscribe();
       } catch (err) {
-        console.error("Supabase init error:", err);
+        showToast("Cloud Error: " + err.message);
       }
     }
 
@@ -650,13 +660,21 @@
       badge.classList.remove("hidden");
       showToast(`Logged! +${pts} pts`);
 
-      if (IS_VERCEL && state.supabaseClient) {
+      if (IS_VERCEL) {
+        if (!state.supabaseClient) {
+          showToast("Not connected to Supabase!");
+          return;
+        }
         try {
           const { id, ...payload } = entry;
-          const { error } = await state.supabaseClient.from("waste_logs").insert([payload]);
-          if (error) console.error("Supabase insert error:", error);
+          const { data, error } = await state.supabaseClient.from("waste_logs").insert([payload]).select();
+          if (error) {
+            showToast("DB Save Error: " + error.message);
+          } else if (data && data[0]) {
+            entry.id = data[0].id;
+          }
         } catch (err) {
-          console.error("Supabase insert exception:", err);
+          showToast("DB Save Failed: " + err.message);
         }
       }
     }
