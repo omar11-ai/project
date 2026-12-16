@@ -10,7 +10,7 @@
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  
   <style>
     * {
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -397,45 +397,28 @@
       } catch (e) {}
     }
 
-    async function initCloudIfVercel() {
+    async function syncFromCloud(silent = false) {
       if (!IS_VERCEL) return;
-      if (typeof supabase === "undefined") {
-        showToast("Cloud SDK failed to load");
-        return;
-      }
       try {
-        const res = await fetch("/api/config");
-        const cfg = await res.json();
-        if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) {
-          showToast("Missing SUPABASE_URL or SUPABASE_ANON_KEY in Vercel");
-          return;
-        }
-        state.supabaseClient = supabase.createClient(cfg.supabaseUrl.trim(), cfg.supabaseAnonKey.trim());
-        const { data, error } = await state.supabaseClient
-          .from("waste_logs")
-          .select("*")
-          .order("created_at", { ascending: false })
-          .limit(250);
-        if (error) {
-          showToast("DB Read Error: " + error.message);
+        const res = await fetch("/api/logs");
+        const data = await res.json();
+        if (!res.ok) {
+          if (!silent) showToast("DB Read Error: " + (data.error || res.status));
           return;
         }
         if (Array.isArray(data)) {
           state.logs = data;
           renderAll();
         }
-        state.supabaseClient
-          .channel("waste_logs_rt")
-          .on("postgres_changes", { event: "INSERT", schema: "public", table: "waste_logs" }, (payload) => {
-            if (payload.new && !state.logs.some(x => x.id === payload.new.id)) {
-              state.logs.unshift(payload.new);
-              renderAll();
-            }
-          })
-          .subscribe();
       } catch (err) {
-        showToast("Cloud Error: " + err.message);
+        if (!silent) showToast("Cloud Error: " + err.message);
       }
+    }
+
+    function initCloudIfVercel() {
+      if (!IS_VERCEL) return;
+      syncFromCloud(false);
+      setInterval(() => syncFromCloud(true), 6000);
     }
 
     function showPage(page) {
@@ -661,17 +644,18 @@
       showToast(`Logged! +${pts} pts`);
 
       if (IS_VERCEL) {
-        if (!state.supabaseClient) {
-          showToast("Not connected to Supabase!");
-          return;
-        }
         try {
           const { id, ...payload } = entry;
-          const { data, error } = await state.supabaseClient.from("waste_logs").insert([payload]).select();
-          if (error) {
-            showToast("DB Save Error: " + error.message);
-          } else if (data && data[0]) {
-            entry.id = data[0].id;
+          const res = await fetch("/api/logs", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+          });
+          const saved = await res.json();
+          if (!res.ok) {
+            showToast("DB Save Error: " + (saved.error || res.status));
+          } else if (Array.isArray(saved) && saved[0]) {
+            entry.id = saved[0].id;
           }
         } catch (err) {
           showToast("DB Save Failed: " + err.message);
