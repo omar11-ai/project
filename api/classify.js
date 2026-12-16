@@ -2,9 +2,9 @@ export default async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.ILMU_API_KEY || process.env.GEMINI_API_KEY;
   if (!apiKey) {
-    return res.status(500).json({ error: "GEMINI_API_KEY is not configured in environment variables." });
+    return res.status(500).json({ error: "ILMU_API_KEY is not configured in Vercel Environment Variables." });
   }
 
   try {
@@ -12,49 +12,46 @@ export default async function handler(req, res) {
     if (!imageBase64) {
       return res.status(400).json({ error: "Missing imageBase64" });
     }
-    const base64Data = imageBase64.includes(",") ? imageBase64.split(",")[1] : imageBase64;
-    const mimeMatch = imageBase64.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/);
-    const mimeType = mimeMatch ? mimeMatch[1] : "image/jpeg";
 
     const prompt = mode === "bags"
-      ? `You are an AI Waste Audit assistant for MMU Cyberjaya. Count the total number of tied garbage/cleanup bags visible in this photo. Return ONLY valid JSON with keys:
-         "category": "Bag Audit",
-         "sub_category": "Batch Bag Count",
-         "item_name": "Cleanup Sweep Group Bags",
-         "bag_count": <integer estimate>,
-         "disposal_guidance": "<short actionable instruction>",
-         "eco_fact": "<short 1-sentence environmental fact>"`
-      : `You are an AI Waste Audit assistant for MMU Cyberjaya. Identify the litter item in this photo. Return ONLY valid JSON with keys:
-         "category": "Recyclable" or "General Waste",
-         "sub_category": "Plastic (PET)" or "Aluminum" or "Paper" or "Non-Recyclable",
-         "item_name": "<short item name>",
-         "bag_count": 0,
-         "disposal_guidance": "<short actionable sorting instruction>",
-         "eco_fact": "<short 1-sentence environmental fact>"`;
+      ? `You are an AI Waste Audit assistant. Look carefully at this photo and count the garbage/cleanup bags visible. Return ONLY valid JSON (no markdown) with exact keys:
+         {"category":"Bag Audit","sub_category":"Batch Bag Count","item_name":"Cleanup Group Bags","bag_count":<integer>,"disposal_guidance":"<short actionable instruction>","eco_fact":"<short 1-sentence eco fact>"}`
+      : `You are an AI Waste Audit assistant. Look carefully at the object in this photo and identify what it actually is (e.g., paper, plastic bottle, aluminum can, food wrapper, cardboard, etc.). Return ONLY valid JSON (no markdown) with exact keys:
+         {"category":"Recyclable" or "General Waste","sub_category":"Plastic (PET)" or "Aluminum" or "Paper" or "Non-Recyclable","item_name":"<exact short name of item in photo>","bag_count":0,"disposal_guidance":"<short actionable sorting instruction>","eco_fact":"<short 1-sentence eco fact>"}`;
 
-    const geminiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{
-            parts: [
-              { text: prompt },
-              { inline_data: { mime_type: mimeType, data: base64Data } }
+    const resp = await fetch("https://api.ilmu.ai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({
+        model: "ilmu-vision-v1.3",
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: prompt },
+              { type: "image_url", image_url: { url: imageBase64 } }
             ]
-          }],
-          generationConfig: { responseMimeType: "application/json" }
-        })
-      }
-    );
+          }
+        ],
+        temperature: 0.1,
+        max_tokens: 300
+      })
+    });
 
-    const data = await geminiRes.json();
-    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!text) {
-      return res.status(502).json({ error: "No classification returned from VLM", raw: data });
+    const data = await resp.json();
+    if (!resp.ok) {
+      return res.status(resp.status).json({ error: data?.error?.message || JSON.stringify(data) });
     }
-    return res.status(200).json(JSON.parse(text));
+    const rawText = data?.choices?.[0]?.message?.content || "";
+    const cleanJson = rawText.replace(/```json|```/g, "").trim();
+    const match = cleanJson.match(/\{[\s\S]*\}/);
+    if (!match) {
+      return res.status(502).json({ error: "Invalid JSON from AI: " + rawText.slice(0, 120) });
+    }
+    return res.status(200).json(JSON.parse(match[0]));
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
