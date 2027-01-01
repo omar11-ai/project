@@ -2,9 +2,13 @@ export default async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
-  const apiKey = process.env.ILMU_API_KEY || process.env.GEMINI_API_KEY;
+
+  const baseUrl = (process.env.AI_BASE_URL || "https://www.freeai.com/api/v1").trim().replace(/\/$/, "");
+  const apiKey = (process.env.AI_API_KEY || process.env.ILMU_API_KEY || "").trim();
+  const model = (process.env.AI_MODEL || "auto/coding:free").trim();
+
   if (!apiKey) {
-    return res.status(500).json({ error: "ILMU_API_KEY is not configured in Vercel Environment Variables." });
+    return res.status(500).json({ error: "AI_API_KEY is missing in Vercel Environment Variables." });
   }
 
   try {
@@ -19,14 +23,14 @@ export default async function handler(req, res) {
       : `You are an AI Waste Audit assistant. Look carefully at the object in this photo and identify what it actually is (e.g., paper, plastic bottle, aluminum can, food wrapper, cardboard, etc.). Return ONLY valid JSON (no markdown) with exact keys:
          {"category":"Recyclable" or "General Waste","sub_category":"Plastic (PET)" or "Aluminum" or "Paper" or "Non-Recyclable","item_name":"<exact short name of item in photo>","bag_count":0,"disposal_guidance":"<short actionable sorting instruction>","eco_fact":"<short 1-sentence eco fact>"}`;
 
-    const resp = await fetch("https://api.ilmu.ai/v1/chat/completions", {
+    const resp = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "Authorization": `Bearer ${apiKey}`
       },
       body: JSON.stringify({
-        model: "ilmu-vision-v1.3",
+        model,
         messages: [
           {
             role: "user",
